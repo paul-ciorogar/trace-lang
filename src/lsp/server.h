@@ -4,6 +4,8 @@
 #include "json.h"
 #include "jsonrpc.h"
 #include "../arena.h"
+#include "../parse_tree.h"
+#include "../parser.h"
 
 // Arena sizes
 #define TMP_ARENA_SIZE (1024 * 1024)  // 1MB for temporary allocations
@@ -14,6 +16,16 @@ typedef struct LspDocument {
     char *content;
     int version;
     struct LspDocument *next;
+
+    // Cached parsing state (for performance)
+    ParseTree *cached_tree;
+    Parser *cached_parser;
+    Arena *parse_arena;
+    Arena *string_arena;
+
+    // Debouncing for parsing operations
+    long long last_change_time_ms;  // Timestamp of last change
+    int parse_pending;               // 1 if parse is needed (for diagnostics, semantic tokens, etc.)
 } LspDocument;
 
 // LSP server state
@@ -50,5 +62,14 @@ LspDocument *lsp_server_get_document(LspServer *server, const char *uri);
 void lsp_server_add_document(LspServer *server, const char *uri, const char *content, int version);
 void lsp_server_update_document(LspServer *server, const char *uri, const char *content, int version);
 void lsp_server_remove_document(LspServer *server, const char *uri);
+
+// Diagnostics
+void lsp_publish_diagnostics(LspServer *server, const char *uri, const char *content);
+
+// Parse tree caching
+void lsp_ensure_document_parsed(LspDocument *doc);
+
+// Debounced diagnostic publishing
+void lsp_process_pending_diagnostics(LspServer *server);
 
 #endif // LSP_SERVER_H

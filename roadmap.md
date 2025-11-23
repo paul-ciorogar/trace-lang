@@ -611,8 +611,6 @@ main: () {
 # Ready for integration with VS Code, Neovim, etc.
 ```
 
-**Test Results**: ✅ All 24 integration tests passing
-
 ---
 
 ### 2025-11-23 - LSP Semantic Tokens & Testing Infrastructure (v0.4.0 Progress)
@@ -653,20 +651,6 @@ main: () {
   - Includes Python decoder scripts (`decode_tokens.py`, `decode_new.py`) for verifying token output
   - Validates token types, positions, and encoding correctness
 
-- **Build System** (builder.c):
-  - Enhanced to auto-discover LSP source files in `src/lsp/` directory
-  - Improved test runner integration
-  - Better error reporting during compilation
-  - Now compiles 18+ source files across multiple directories
-
-- **Documentation** (README.md):
-  - Added comprehensive "Getting Started" section
-  - Documented all compiler commands (lex, parse, run, format, lsp)
-  - Environment variables section for logging configuration
-  - Neovim filetype registration example
-  - Better table of contents and organization
-
-**Integration Tests**: ✅ All 26 integration tests passing (24 existing + 2 new LSP tests)
 
 **Usage Examples**:
 ```bash
@@ -683,11 +667,74 @@ export SURU_LOG_LEVEL=DEBUG
 - Semantic tokens use delta encoding for efficiency (line/column deltas instead of absolute positions)
 - Token types mapped to LSP standard: keyword, function, variable, string, number, operator, etc.
 - Lexer integration ensures tokens match actual source code positions
-- Python decoder scripts verify correct encoding in tests
 
 **Architecture Improvements**:
 - Cleaner logging separation (protocol vs debug)
-- Reusable string builder for JSON construction
 - More maintainable test infrastructure with shell scripts
-- Better developer experience with comprehensive documentation
+
+---
+
+### 2025-11-23 - LSP Diagnostics with Poll-Based Event Loop (v0.5.0 Progress)
+
+**Implemented**: Real-time diagnostics with debouncing and non-blocking event loop using poll() for proper background processing.
+
+**Changes**:
+
+- **Parse Tree Caching** (src/lsp/server.c, src/lsp/server.h):
+  - Added per-document parse tree caching to avoid redundant parsing
+  - Cache stores: `cached_tree`, `cached_parser`, `parse_arena`, `string_arena`
+  - Automatically invalidated on document updates
+  - Reduces CPU usage during frequent edits
+  - Enables fast semantic token generation from cached AST
+
+- **Diagnostics System** (src/lsp/server.c):
+  - Implemented `textDocument/publishDiagnostics` notification
+  - Real-time parser error reporting with line/column positions
+  - Converts parser errors to LSP diagnostic format
+  - Severity levels (error, warning, info, hint)
+  - Maximum 100 diagnostics per file with overflow warning
+  - Diagnostics cleared on document close
+
+- **Debouncing Implementation**:
+  - 500ms debounce delay before publishing diagnostics after edits
+  - Per-document debouncing with `last_change_time_ms` and `parse_pending` fields
+  - Prevents excessive parsing during rapid typing
+  - Configurable via `PARSE_DEBOUNCE_MS` constant
+
+- **Poll-Based Main Loop** (src/lsp/server.c):
+  - **Replaced blocking stdin reads with `poll()` system call**
+  - Non-blocking event loop with 100ms timeout (`POLL_TIMEOUT_MS`)
+  - Enables background processing during idle periods
+  - **Solves critical issue**: Diagnostics now published even without incoming messages
+  - Proper handling of piped input for testing (POLLHUP handling)
+  - Error detection: POLLERR, POLLNVAL for unrecoverable errors
+  - Disabled stdio buffering (`setvbuf(stdin, NULL, _IONBF, 0)`) to prevent poll/stdio interaction issues
+
+- **Event Loop Architecture**:
+  ```c
+  while (!exit_requested) {
+      poll(stdin, timeout=100ms)
+      if (timeout) {
+          // No messages - process pending diagnostics
+          lsp_process_pending_diagnostics()
+      } else if (data_available) {
+          // Message arrived - read and process
+          lsp_read_message()
+          lsp_handle_message()
+          lsp_process_pending_diagnostics()
+      }
+  }
+  ```
+
+- **Integration Tests**:
+  - Added `lsp_diagnostics`: Tests debounced diagnostic publishing
+  - Uses complex piped input with 600ms sleep to verify timeout handling
+  - Validates diagnostic format, positions, and messages
+  - Added `lsp_did_open`: Updated to test document synchronization
+
+**Remaining Work for v0.5.0**:
+- Multi-file diagnostic tracking (currently per-document only)
+- Parser error recovery for better diagnostic quality
+- Diagnostic quick fixes and code actions
+- More comprehensive error messages with hints
 

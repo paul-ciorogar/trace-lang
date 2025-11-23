@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <poll.h>
+#include <unistd.h>
 
 // ============================================================================
 // JSON-RPC Error Codes (LSP Specification)
@@ -12,6 +15,23 @@
 
 #define JSONRPC_ERR_METHOD_NOT_FOUND -32601
 #define JSONRPC_ERR_INVALID_PARAMS -32602
+
+// Debouncing configuration
+#define PARSE_DEBOUNCE_MS 500 // 500ms delay before parsing after changes
+
+// Poll timeout for main loop (in milliseconds)
+// This determines how often we check for pending diagnostics when idle
+#define POLL_TIMEOUT_MS 100 // Check every 100ms
+
+// ============================================================================
+// Utility Functions
+// ============================================================================
+
+static long long get_current_time_ms() {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
 
 // ============================================================================
 // Server lifecycle
@@ -42,39 +62,85 @@ int lsp_server_run() {
 
     log_info("LSP: Suru language server starting...");
 
+    // Disable stdio buffering to prevent poll() from missing data
+    // that's been read into FILE*'s internal buffer
+    setvbuf(stdin, NULL, _IONBF, 0);
+
     int exit_requested = 0;
 
+    // Setup poll() for non-blocking stdin monitoring
+    // This allows us to process pending diagnostics even when no messages arrive
+    struct pollfd fds[1];
+    fds[0].fd = STDIN_FILENO;
+    fds[0].events = POLLIN;
+
     while (!exit_requested) {
-        // Read message from stdin
-        LspMessage *lsp_message = lsp_read_message(server->temp_arena);
-        if (!lsp_message) {
-            log_error("LSP: Failed to read message, exiting");
+        // Poll stdin with timeout to allow periodic background processing
+        int poll_result = poll(fds, 1, POLL_TIMEOUT_MS);
+
+        if (poll_result < 0) {
+            // Error occurred
+            log_error("LSP: poll() error, exiting");
             break;
-        }
-
-        // Parse JSON-RPC message
-        JsonRpcMessage *message = jsonrpc_parse_message(
-            server->temp_arena,
-            lsp_message->content,
-            lsp_message->length);
-
-        if (!message) {
-            log_error("LSP: Failed to parse JSON-RPC message");
+        } else if (poll_result == 0) {
+            // Timeout - no data available on stdin
+            // Process any pending diagnostics that have exceeded their debounce delay
+            lsp_process_pending_diagnostics(server);
             continue;
         }
 
-        // Check for exit notification
-        if (message->type == JSONRPC_NOTIFICATION &&
-            strcmp(message->as.notification.method, "exit") == 0) {
-            exit_requested = 1;
+        // Check for unrecoverable errors (but not POLLHUP - that can occur with piped input)
+        if (fds[0].revents & (POLLERR | POLLNVAL)) {
+            log_error("LSP: stdin error, exiting");
+            break;
         }
 
-        // Handle message
-        lsp_handle_message(server, message);
+        // Try to read if data is available
+        if (fds[0].revents & POLLIN) {
+            // Read message from stdin
+            LspMessage *lsp_message = lsp_read_message(server->temp_arena);
+            if (!lsp_message) {
+                // EOF or read error
+                // Only exit if POLLHUP is also set, indicating stdin is truly closed
+                if (fds[0].revents & POLLHUP) {
+                    log_info("LSP: End of input stream, exiting");
+                    break;
+                }
+                // Otherwise, continue polling (might be transient issue)
+                log_debug("LSP: Read returned NULL, continuing to poll");
+                continue;
+            }
 
-        // Clear temporary arena for next message
-        arena_destroy(server->temp_arena);
-        server->temp_arena = arena_create(TMP_ARENA_SIZE);
+            // Parse JSON-RPC message
+            JsonRpcMessage *message = jsonrpc_parse_message(
+                server->temp_arena,
+                lsp_message->content,
+                lsp_message->length);
+
+            if (!message) {
+                log_error("LSP: Failed to parse JSON-RPC message");
+                // Clear temporary arena and continue
+                arena_destroy(server->temp_arena);
+                server->temp_arena = arena_create(TMP_ARENA_SIZE);
+                continue;
+            }
+
+            // Check for exit notification
+            if (message->type == JSONRPC_NOTIFICATION &&
+                strcmp(message->as.notification.method, "exit") == 0) {
+                exit_requested = 1;
+            }
+
+            // Handle message
+            lsp_handle_message(server, message);
+
+            // Process any pending diagnostics (after debounce delay)
+            lsp_process_pending_diagnostics(server);
+
+            // Clear temporary arena for next message
+            arena_destroy(server->temp_arena);
+            server->temp_arena = arena_create(TMP_ARENA_SIZE);
+        }
     }
 
     log_info("LSP: Server shutting down");
@@ -299,6 +365,17 @@ void lsp_server_add_document(LspServer *server, const char *uri, const char *con
 
     doc->version = version;
     doc->next = server->documents_head;
+
+    // Initialize cached parsing state
+    doc->cached_tree = NULL;
+    doc->cached_parser = NULL;
+    doc->parse_arena = NULL;
+    doc->string_arena = NULL;
+
+    // Initialize debouncing state
+    doc->last_change_time_ms = get_current_time_ms();
+    doc->parse_pending = 1; // New documents need parsing
+
     server->documents_head = doc;
     server->document_count++;
 
@@ -323,6 +400,22 @@ void lsp_server_update_document(LspServer *server, const char *uri, const char *
     strcpy(doc->content, content);
     doc->version = version;
 
+    // Invalidate cached parse tree
+    if (doc->parse_arena) {
+        arena_destroy(doc->parse_arena);
+        doc->parse_arena = NULL;
+    }
+    if (doc->string_arena) {
+        arena_destroy(doc->string_arena);
+        doc->string_arena = NULL;
+    }
+    doc->cached_tree = NULL;
+    doc->cached_parser = NULL;
+
+    // Mark for debounced parsing
+    doc->last_change_time_ms = get_current_time_ms();
+    doc->parse_pending = 1;
+
     log_debug("LSP: Document updated: %s (version %d)", uri, version);
 }
 
@@ -332,6 +425,15 @@ void lsp_server_remove_document(LspServer *server, const char *uri) {
         LspDocument *doc = *curr;
         if (strcmp(doc->uri, uri) == 0) {
             *curr = doc->next;
+
+            // Clean up cached parsing state
+            if (doc->parse_arena) {
+                arena_destroy(doc->parse_arena);
+            }
+            if (doc->string_arena) {
+                arena_destroy(doc->string_arena);
+            }
+
             free(doc->uri);
             free(doc->content);
             free(doc);
@@ -379,6 +481,8 @@ void lsp_handle_text_document_did_open(LspServer *server, JsonRpcNotification *n
     int version = (int)version_val->as.number_value;
 
     lsp_server_add_document(server, uri, text, version);
+
+    // Diagnostics will be published after debounce delay (handled in main loop)
 }
 
 void lsp_handle_text_document_did_change(LspServer *server, JsonRpcNotification *notification) {
@@ -433,6 +537,8 @@ void lsp_handle_text_document_did_change(LspServer *server, JsonRpcNotification 
 
     const char *text = text_val->as.string_value;
     lsp_server_update_document(server, uri, text, version);
+
+    // Diagnostics will be published after debounce delay (handled in main loop)
 }
 
 void lsp_handle_text_document_did_close(LspServer *server, JsonRpcNotification *notification) {
@@ -459,6 +565,174 @@ void lsp_handle_text_document_did_close(LspServer *server, JsonRpcNotification *
 
     const char *uri = uri_val->as.string_value;
     lsp_server_remove_document(server, uri);
+
+    // Clear diagnostics for the closed document (send empty diagnostics array)
+    JsonArray *empty_diagnostics = json_array_create(server->temp_arena);
+    JsonObject *diag_params = json_object_create(server->temp_arena);
+    json_object_set(server->temp_arena, diag_params, "uri", json_string(server->temp_arena, uri));
+    json_object_set(server->temp_arena, diag_params, "diagnostics", json_array(server->temp_arena, empty_diagnostics));
+
+    char *clear_diag_notification = jsonrpc_serialize_notification(
+        server->temp_arena,
+        "textDocument/publishDiagnostics",
+        json_object_value(server->temp_arena, diag_params));
+    lsp_write_message(clear_diag_notification);
+}
+
+// ============================================================================
+// Parse Tree Caching
+// ============================================================================
+
+void lsp_ensure_document_parsed(LspDocument *doc) {
+    // If already cached, return immediately
+    if (doc->cached_tree && doc->cached_parser) {
+        return;
+    }
+
+    log_debug("LSP: Parsing document %s (cache miss)", doc->uri);
+
+    // Create arenas for parsing
+    doc->parse_arena = arena_create(1024 * 1024);  // 1MB for parsing
+    doc->string_arena = arena_create(1024 * 1024); // 1MB for string storage
+    StringStorage *strings = string_storage_init(doc->string_arena);
+
+    // Parse the document
+    Lexer *lexer = create_lexer(doc->parse_arena, strings, doc->content, strlen(doc->content));
+    doc->cached_parser = create_parser(doc->parse_arena, lexer);
+    doc->cached_tree = parse(doc->cached_parser);
+}
+
+// ============================================================================
+// Diagnostics
+// ============================================================================
+
+// LSP Diagnostic Severity levels
+#define DIAGNOSTIC_ERROR 1
+#define DIAGNOSTIC_WARNING 2
+#define DIAGNOSTIC_INFO 3
+#define DIAGNOSTIC_HINT 4
+
+// Maximum number of diagnostics to report per file
+#define MAX_DIAGNOSTICS 100
+
+void lsp_publish_diagnostics(LspServer *server, const char *uri, const char *content) {
+    (void)content; // Unused - we use document cache instead
+    log_debug("LSP: Publishing diagnostics for %s", uri);
+
+    // Get the document and ensure it's parsed
+    LspDocument *doc = lsp_server_get_document(server, uri);
+    if (!doc) {
+        log_error("LSP: Cannot publish diagnostics for non-existent document: %s", uri);
+        return;
+    }
+
+    // Use cached parse tree (parse if not already cached)
+    lsp_ensure_document_parsed(doc);
+    Parser *parser = doc->cached_parser;
+
+    // Convert parser errors to LSP diagnostics
+    JsonArray *diagnostics = json_array_create(server->temp_arena);
+
+    if (parser->errors && parser->errors->count > 0) {
+        ParserError *error = parser->errors->head;
+        int diagnostic_count = 0;
+
+        while (error && diagnostic_count < MAX_DIAGNOSTICS) {
+            // Create diagnostic object
+            JsonObject *diagnostic = json_object_create(server->temp_arena);
+
+            // Create range (LSP uses 0-based lines and columns)
+            JsonObject *range = json_object_create(server->temp_arena);
+
+            JsonObject *start = json_object_create(server->temp_arena);
+            json_object_set(server->temp_arena, start, "line", json_number(server->temp_arena, error->line - 1));
+            json_object_set(server->temp_arena, start, "character", json_number(server->temp_arena, error->column - 1));
+
+            JsonObject *end = json_object_create(server->temp_arena);
+            json_object_set(server->temp_arena, end, "line", json_number(server->temp_arena, error->line - 1));
+            json_object_set(server->temp_arena, end, "character", json_number(server->temp_arena, error->column + 10)); // Approximate end
+
+            json_object_set(server->temp_arena, range, "start", json_object_value(server->temp_arena, start));
+            json_object_set(server->temp_arena, range, "end", json_object_value(server->temp_arena, end));
+
+            // Set diagnostic fields
+            json_object_set(server->temp_arena, diagnostic, "range", json_object_value(server->temp_arena, range));
+            json_object_set(server->temp_arena, diagnostic, "severity", json_number(server->temp_arena, DIAGNOSTIC_ERROR));
+            json_object_set(server->temp_arena, diagnostic, "source", json_string(server->temp_arena, "suru"));
+            json_object_set(server->temp_arena, diagnostic, "message", json_string(server->temp_arena, error->message));
+
+            json_array_add(server->temp_arena, diagnostics, json_object_value(server->temp_arena, diagnostic));
+
+            error = error->next;
+            diagnostic_count++;
+        }
+
+        // Add "too many errors" diagnostic if we hit the limit
+        if (error != NULL && parser->errors->count > MAX_DIAGNOSTICS) {
+            JsonObject *diagnostic = json_object_create(server->temp_arena);
+            JsonObject *range = json_object_create(server->temp_arena);
+
+            JsonObject *start = json_object_create(server->temp_arena);
+            json_object_set(server->temp_arena, start, "line", json_number(server->temp_arena, 0));
+            json_object_set(server->temp_arena, start, "character", json_number(server->temp_arena, 0));
+
+            JsonObject *end = json_object_create(server->temp_arena);
+            json_object_set(server->temp_arena, end, "line", json_number(server->temp_arena, 0));
+            json_object_set(server->temp_arena, end, "character", json_number(server->temp_arena, 10));
+
+            json_object_set(server->temp_arena, range, "start", json_object_value(server->temp_arena, start));
+            json_object_set(server->temp_arena, range, "end", json_object_value(server->temp_arena, end));
+
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Too many errors (%d total, showing first %d)",
+                     parser->errors->count, MAX_DIAGNOSTICS);
+
+            json_object_set(server->temp_arena, diagnostic, "range", json_object_value(server->temp_arena, range));
+            json_object_set(server->temp_arena, diagnostic, "severity", json_number(server->temp_arena, DIAGNOSTIC_WARNING));
+            json_object_set(server->temp_arena, diagnostic, "source", json_string(server->temp_arena, "suru"));
+            json_object_set(server->temp_arena, diagnostic, "message", json_string(server->temp_arena, msg));
+
+            json_array_add(server->temp_arena, diagnostics, json_object_value(server->temp_arena, diagnostic));
+        }
+
+        log_debug("LSP: Found %d diagnostics (reporting %d)", parser->errors->count, diagnostic_count);
+    } else {
+        log_debug("LSP: No diagnostics (document parsed successfully)");
+    }
+
+    // Build notification params
+    JsonObject *params = json_object_create(server->temp_arena);
+    json_object_set(server->temp_arena, params, "uri", json_string(server->temp_arena, uri));
+    json_object_set(server->temp_arena, params, "diagnostics", json_array(server->temp_arena, diagnostics));
+
+    // Serialize notification
+    char *notification = jsonrpc_serialize_notification(
+        server->temp_arena,
+        "textDocument/publishDiagnostics",
+        json_object_value(server->temp_arena, params));
+
+    lsp_write_message(notification);
+
+    // Note: Parse arenas are cached in the document and cleaned up on document update/remove
+    log_debug("LSP: Diagnostics published");
+}
+
+// Process all documents with pending diagnostics (after debounce delay)
+void lsp_process_pending_diagnostics(LspServer *server) {
+    long long current_time = get_current_time_ms();
+
+    LspDocument *doc = server->documents_head;
+    while (doc) {
+        if (doc->parse_pending) {
+            long long elapsed = current_time - doc->last_change_time_ms;
+            if (elapsed >= PARSE_DEBOUNCE_MS) {
+                log_debug("LSP: Debounce delay elapsed for %s, publishing diagnostics", doc->uri);
+                lsp_publish_diagnostics(server, doc->uri, doc->content);
+                doc->parse_pending = 0;
+            }
+        }
+        doc = doc->next;
+    }
 }
 
 // ============================================================================
@@ -610,7 +884,7 @@ static void collect_tokens_from_node(ParseTree *tree, int node_idx, Array *token
         try_add_semantic_token(node, tokens, TOKEN_TYPE_VARIABLE, 0);
         break;
 
-    // Note: Strings and comments are collected from lexer tokens, not AST nodes
+        // Note: Strings and comments are collected from lexer tokens, not AST nodes
 
     default:
         // Numbers are preserved in AST as literals
@@ -636,38 +910,70 @@ static void collect_tokens_from_node(ParseTree *tree, int node_idx, Array *token
 // Get token length for tokens that don't store text
 static int get_token_length(TokenType type) {
     switch (type) {
-    case TOKEN_MODULE: return 6;
-    case TOKEN_IMPORT: return 6;
-    case TOKEN_EXPORT: return 6;
-    case TOKEN_RETURN: return 6;
-    case TOKEN_MATCH: return 5;
-    case TOKEN_FALSE: return 5;
-    case TOKEN_TYPE: return 4;
-    case TOKEN_TRUE: return 4;
-    case TOKEN_THIS: return 4;
-    case TOKEN_AND: return 3;
-    case TOKEN_TRY: return 3;
-    case TOKEN_NOT: return 3;
-    case TOKEN_OR: return 2;
-    case TOKEN_PARTIAL: return 7;
-    case TOKEN_UNDERSCORE: return 1;
-    case TOKEN_COLON: return 1;
-    case TOKEN_SEMICOLON: return 1;
-    case TOKEN_COMMA: return 1;
-    case TOKEN_DOT: return 1;
-    case TOKEN_PIPE: return 1;
-    case TOKEN_STAR: return 1;
-    case TOKEN_LPAREN: return 1;
-    case TOKEN_RPAREN: return 1;
-    case TOKEN_LBRACE: return 1;
-    case TOKEN_RBRACE: return 1;
-    case TOKEN_LBRACKET: return 1;
-    case TOKEN_RBRACKET: return 1;
-    case TOKEN_LANGLE: return 1;
-    case TOKEN_RANGLE: return 1;
-    case TOKEN_PLUS: return 1;
-    case TOKEN_MINUS: return 1;
-    default: return 0;
+    case TOKEN_MODULE:
+        return 6;
+    case TOKEN_IMPORT:
+        return 6;
+    case TOKEN_EXPORT:
+        return 6;
+    case TOKEN_RETURN:
+        return 6;
+    case TOKEN_MATCH:
+        return 5;
+    case TOKEN_FALSE:
+        return 5;
+    case TOKEN_TYPE:
+        return 4;
+    case TOKEN_TRUE:
+        return 4;
+    case TOKEN_THIS:
+        return 4;
+    case TOKEN_AND:
+        return 3;
+    case TOKEN_TRY:
+        return 3;
+    case TOKEN_NOT:
+        return 3;
+    case TOKEN_OR:
+        return 2;
+    case TOKEN_PARTIAL:
+        return 7;
+    case TOKEN_UNDERSCORE:
+        return 1;
+    case TOKEN_COLON:
+        return 1;
+    case TOKEN_SEMICOLON:
+        return 1;
+    case TOKEN_COMMA:
+        return 1;
+    case TOKEN_DOT:
+        return 1;
+    case TOKEN_PIPE:
+        return 1;
+    case TOKEN_STAR:
+        return 1;
+    case TOKEN_LPAREN:
+        return 1;
+    case TOKEN_RPAREN:
+        return 1;
+    case TOKEN_LBRACE:
+        return 1;
+    case TOKEN_RBRACE:
+        return 1;
+    case TOKEN_LBRACKET:
+        return 1;
+    case TOKEN_RBRACKET:
+        return 1;
+    case TOKEN_LANGLE:
+        return 1;
+    case TOKEN_RANGLE:
+        return 1;
+    case TOKEN_PLUS:
+        return 1;
+    case TOKEN_MINUS:
+        return 1;
+    default:
+        return 0;
     }
 }
 
@@ -689,7 +995,7 @@ static void collect_tokens_from_lexer(Lexer *lexer, Array *tokens) {
         if (is_keyword_token(token.type)) {
             token_type = TOKEN_TYPE_KEYWORD;
         } else if (token.type == TOKEN_UNDERSCORE) {
-            token_type = TOKEN_TYPE_KEYWORD;  // Treat underscore as keyword
+            token_type = TOKEN_TYPE_KEYWORD; // Treat underscore as keyword
         } else if (is_operator_token(token.type)) {
             token_type = TOKEN_TYPE_OPERATOR;
         } else if (is_string_token(token.type)) {
@@ -708,8 +1014,8 @@ static void collect_tokens_from_lexer(Lexer *lexer, Array *tokens) {
         // Add semantic token if we identified a type and have a valid length
         if (token_type >= 0 && length > 0) {
             SemanticToken sem_token;
-            sem_token.line = token.line - 1;       // LSP uses 0-based lines
-            sem_token.column = token.column - 1;   // LSP uses 0-based columns
+            sem_token.line = token.line - 1;     // LSP uses 0-based lines
+            sem_token.column = token.column - 1; // LSP uses 0-based columns
             sem_token.length = length;
             sem_token.token_type = token_type;
             sem_token.modifiers = 0;
@@ -752,7 +1058,7 @@ void lsp_handle_text_document_semantic_tokens(LspServer *server, JsonRpcRequest 
 
     const char *uri = uri_val->as.string_value;
 
-    // Get document content
+    // Get document and ensure it's parsed
     LspDocument *doc = lsp_server_get_document(server, uri);
     if (!doc) {
         log_error("LSP: Document not found for semanticTokens: %s", uri);
@@ -761,27 +1067,27 @@ void lsp_handle_text_document_semantic_tokens(LspServer *server, JsonRpcRequest 
         return;
     }
 
-    // Create arena and string storage for parsing
-    Arena *parse_arena = arena_create(1024 * 1024);  // 1MB for parsing
-    Arena *string_arena = arena_create(1024 * 1024); // 1MB for string storage
-    StringStorage *strings = string_storage_init(string_arena);
+    // Use cached parse tree (parse if not already cached)
+    lsp_ensure_document_parsed(doc);
+
+    // Create temporary arenas for lexing pass
+    Arena *lex_arena = arena_create(1024 * 1024);
+    Arena *lex_string_arena = arena_create(1024 * 1024);
+    StringStorage *strings = string_storage_init(lex_string_arena);
 
     // Collect semantic tokens
     Array *tokens = array_init(sizeof(SemanticToken));
 
     // First, collect tokens from lexer (keywords, operators, strings, comments)
-    Lexer *lex_for_tokens = create_lexer(parse_arena, strings, doc->content, strlen(doc->content));
+    Lexer *lex_for_tokens = create_lexer(lex_arena, strings, doc->content, strlen(doc->content));
     collect_tokens_from_lexer(lex_for_tokens, tokens);
 
-    // Then, parse and collect semantic tokens from AST (identifiers, function names, etc.)
-    Lexer *lexer = create_lexer(parse_arena, strings, doc->content, strlen(doc->content));
-    Parser *parser = create_parser(parse_arena, lexer);
-    ParseTree *tree = parse(parser);
-
+    // Then, collect semantic tokens from cached AST (identifiers, function names, etc.)
+    ParseTree *tree = doc->cached_tree;
     if (tree && tree->root >= 0) {
         collect_tokens_from_node(tree, tree->root, tokens);
     } else {
-        log_debug("LSP: Failed to parse document for semantic tokens (lexer tokens still collected)");
+        log_debug("LSP: No parse tree available for semantic tokens (lexer tokens still collected)");
     }
 
     // Sort tokens by position and encode
@@ -837,9 +1143,10 @@ void lsp_handle_text_document_semantic_tokens(LspServer *server, JsonRpcRequest 
         request->id);
     lsp_write_message(response);
 
-    // Cleanup
+    // Cleanup temporary arenas
     array_free(tokens);
-    arena_destroy(parse_arena);
+    arena_destroy(lex_arena);
+    arena_destroy(lex_string_arena);
 
     log_debug("LSP: Semantic tokens response sent");
 }
