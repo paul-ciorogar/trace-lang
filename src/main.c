@@ -5,6 +5,7 @@
 #include "interpreter.h"
 #include "io.h"
 #include "lexer.h"
+#include "log.h"
 #include "parse_tree_printer.h"
 #include "parser.h"
 #include "string_storage.h"
@@ -17,6 +18,7 @@ void print_usage(char *program_name) {
     printf("       %s lex <source file>.suru\n", program_name);
     printf("       %s parse <source file>.suru\n", program_name);
     printf("       %s format [--write] <source file>.suru\n", program_name);
+    printf("       %s lsp\n", program_name);
 }
 
 int command_lex(char *source_file) {
@@ -135,6 +137,13 @@ int command_format(char *source_file, int write_to_file) {
     return 0;
 }
 
+int command_lsp() {
+    // LSP server runs on stdio
+    // Forward declaration - implementation in lsp/server.c
+    extern int lsp_server_run();
+    return lsp_server_run();
+}
+
 int command_run(char *source_file) {
     Arena *strings_arena = arena_create(1);
 
@@ -188,35 +197,43 @@ int command_run(char *source_file) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc < 3) {
+    // Initialize logging system
+    log_init();
+
+    if (argc < 2) {
         print_usage(argv[0]);
+        log_close();
         return 1;
     }
 
-    if (strcmp(argv[1], "run") == 0) {
-        return command_run(argv[2]);
-    }
+    int result = 0;
 
-    if (strcmp(argv[1], "lex") == 0) {
-        return command_lex(argv[2]);
-    }
-
-    if (strcmp(argv[1], "parse") == 0) {
-        return command_parse(argv[2]);
-    }
-
-    if (strcmp(argv[1], "format") == 0) {
+    if (strcmp(argv[1], "lsp") == 0) {
+        result = command_lsp();
+    } else if (argc < 3) {
+        print_usage(argv[0]);
+        result = 1;
+    } else if (strcmp(argv[1], "run") == 0) {
+        result = command_run(argv[2]);
+    } else if (strcmp(argv[1], "lex") == 0) {
+        result = command_lex(argv[2]);
+    } else if (strcmp(argv[1], "parse") == 0) {
+        result = command_parse(argv[2]);
+    } else if (strcmp(argv[1], "format") == 0) {
         // Check for --write flag
         if (argc == 4 && strcmp(argv[2], "--write") == 0) {
-            return command_format(argv[3], 1);
+            result = command_format(argv[3], 1);
         } else if (argc == 3) {
-            return command_format(argv[2], 0);
+            result = command_format(argv[2], 0);
         } else {
             print_usage(argv[0]);
-            return 1;
+            result = 1;
         }
+    } else {
+        print_usage(argv[0]);
+        result = 1;
     }
 
-    print_usage(argv[0]);
-    return 1;
+    log_close();
+    return result;
 }

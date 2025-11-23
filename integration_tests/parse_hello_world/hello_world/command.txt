@@ -1,1 +1,0 @@
-parse integration_tests/hello_world/hello_world.suru

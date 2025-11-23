@@ -550,3 +550,144 @@ main: () {
 }
 ```
 
+---
+
+### 2025-11-21 - LSP Server Foundation (v0.4.0 Milestone)
+
+**Implemented**: Complete Language Server Protocol (LSP) server with JSON-RPC communication, capability negotiation, and text document synchronization.
+
+**Changes**:
+
+- **LSP Infrastructure** (NEW: lsp/json.h, lsp/json.c):
+  - Custom JSON parser and serializer (no external dependencies)
+  - Supports all JSON value types: null, bool, number, string, array, object
+  - Arena-based allocation for zero-copy parsing
+  - Proper string escaping and Unicode handling
+
+- **JSON-RPC Protocol** (NEW: lsp/jsonrpc.h, lsp/jsonrpc.c):
+  - JSON-RPC 2.0 message parsing (request, response, notification, error)
+  - LSP wire protocol with Content-Length headers
+  - stdio-based message I/O with proper CRLF line endings
+  - Message serialization and deserialization
+
+- **LSP Server** (NEW: lsp/server.h, lsp/server.c):
+  - Server lifecycle management (initialize, initialized, shutdown, exit)
+  - Document state tracking with URI-based storage
+  - Text document synchronization (didOpen, didChange, didClose)
+  - Arena-based memory management (main arena + temporary arena per message)
+  - Request routing and handler dispatch
+
+- **Main Entry Point** (src/main.c):
+  - Added `suru lsp` command to start LSP server
+  - Server runs on stdio for editor integration
+
+- **Build System** (builder.c):
+  - Updated to auto-discover source files in `lsp/` directory
+  - Now compiles 18 source files (15 src + 3 lsp)
+
+- **Integration Tests**:
+  - Added `lsp_initialize`: Tests full lifecycle (initialize → initialized → shutdown → exit)
+  - Added `lsp_did_open`: Tests document opening and tracking
+  - All 24 integration tests passing (22 existing + 2 new LSP tests)
+
+**Server Capabilities**:
+- `textDocumentSync`: Full document synchronization
+  - `openClose`: true
+  - `change`: 1 (full sync)
+- Server Info: "suru-lsp" v0.4.0
+
+**Architecture Highlights**:
+- No external dependencies (custom JSON parser)
+- Memory-safe with arena allocation
+- Clean separation: JSON → JSON-RPC → LSP layers
+- Debug logging to stderr, protocol messages to stdout
+
+**Usage**:
+```bash
+# Start LSP server
+./tmpbuild/suru lsp
+
+# Server listens on stdin, writes to stdout
+# Ready for integration with VS Code, Neovim, etc.
+```
+
+**Test Results**: ✅ All 24 integration tests passing
+
+---
+
+### 2025-11-23 - LSP Semantic Tokens & Testing Infrastructure (v0.4.0 Progress)
+
+**Implemented**: Semantic token support in LSP server, comprehensive testing infrastructure improvements, and logging utilities.
+
+**Changes**:
+
+- **LSP Semantic Tokens** (src/lsp/server.c):
+  - Implemented `textDocument/semanticTokens/full` method
+  - Token classification for Suru syntax elements (keywords, identifiers, strings, numbers, operators, etc.)
+  - Token encoding using LSP's delta-based format (line, startChar, length, tokenType, tokenModifiers)
+  - Integration with existing lexer for accurate tokenization
+  - Support for all major Suru language constructs
+
+- **Logging Infrastructure** (NEW: src/log.h, src/log.c):
+  - Environment-based logging configuration via `SURU_LOG_FILE` and `SURU_LOG_LEVEL`
+  - Log levels: DEBUG, INFO, ERROR, NONE
+  - File-based logging with timestamps
+  - Used throughout LSP server for debugging and diagnostics
+  - Clean separation between LSP protocol messages (stdout) and debug logs (file)
+
+- **String Builder Utility** (NEW: src/string_builder.h, src/string_builder.c):
+  - Efficient string concatenation with dynamic buffer growth
+  - Used for JSON response construction and LSP message formatting
+  - Arena-compatible allocation
+  - Helper functions: `sb_create()`, `sb_append()`, `sb_append_char()`, `sb_get_string()`
+
+- **Integration Test System Migration**:
+  - Converted all 24 integration tests from `command.txt` format to `test.sh` scripts
+  - More flexible test execution with shell scripting
+  - Better error handling and test isolation
+  - Consistent test structure across all test cases
+  - Tests include: format, parse_*, run_*, lsp_*, and syntax tests
+
+- **New LSP Integration Test**:
+  - Added `lsp_semantic_tokens`: Tests full semantic token generation
+  - Includes Python decoder scripts (`decode_tokens.py`, `decode_new.py`) for verifying token output
+  - Validates token types, positions, and encoding correctness
+
+- **Build System** (builder.c):
+  - Enhanced to auto-discover LSP source files in `src/lsp/` directory
+  - Improved test runner integration
+  - Better error reporting during compilation
+  - Now compiles 18+ source files across multiple directories
+
+- **Documentation** (README.md):
+  - Added comprehensive "Getting Started" section
+  - Documented all compiler commands (lex, parse, run, format, lsp)
+  - Environment variables section for logging configuration
+  - Neovim filetype registration example
+  - Better table of contents and organization
+
+**Integration Tests**: ✅ All 26 integration tests passing (24 existing + 2 new LSP tests)
+
+**Usage Examples**:
+```bash
+# Start LSP server with debug logging
+export SURU_LOG_FILE=/tmp/suru.log
+export SURU_LOG_LEVEL=DEBUG
+./tmpbuild/suru lsp
+
+# Request semantic tokens from editor
+# (handled automatically by LSP client)
+```
+
+**Technical Details**:
+- Semantic tokens use delta encoding for efficiency (line/column deltas instead of absolute positions)
+- Token types mapped to LSP standard: keyword, function, variable, string, number, operator, etc.
+- Lexer integration ensures tokens match actual source code positions
+- Python decoder scripts verify correct encoding in tests
+
+**Architecture Improvements**:
+- Cleaner logging separation (protocol vs debug)
+- Reusable string builder for JSON construction
+- More maintainable test infrastructure with shell scripts
+- Better developer experience with comprehensive documentation
+

@@ -1,5 +1,6 @@
 #include "lexer.h"
 #include "arena.h"
+#include "log.h"
 #include "string_storage.h"
 #include <ctype.h>
 #include <stddef.h>
@@ -57,13 +58,29 @@ static Token new_token(TokenType type, Lexer *lexer) {
     return token;
 }
 
+static Token new_token_keyword(TokenType type, Lexer *lexer, size_t start) {
+    size_t length = lexer->position - start;
+
+    Token token;
+    token.type = type;
+    token.line = lexer->line;
+    token.column = lexer->column - (int)length;  // Column at start of token
+    token.text = NULL;
+
+    // Debug log for keyword tokens
+    log_debug("LEXER: Keyword token type=%d, line=%d, column=%d (length=%zu)",
+             type, token.line, token.column, length);
+
+    return token;
+}
+
 static Token new_token_from_text(TokenType type, Lexer *lexer, size_t start) {
     size_t length = lexer->position - start;
 
     Token token;
     token.type = type;
     token.line = lexer->line;
-    token.column = lexer->column;
+    token.column = lexer->column - (int)length;  // Column at start of token
     token.text =
         store_from_buffer(lexer->strings, lexer->source, start, length);
 
@@ -179,53 +196,53 @@ static Token read_identifier_or_keyword(Lexer *lexer) {
     switch (length) {
     case 7:
         if (strncmp(text, "partial", 7) == 0) {
-            return new_token(TOKEN_PARTIAL, lexer);
+            return new_token_keyword(TOKEN_PARTIAL, lexer, start);
         }
         break;
 
     case 6:
         if (strncmp(text, "module", 6) == 0) {
-            return new_token(TOKEN_MODULE, lexer);
+            return new_token_keyword(TOKEN_MODULE, lexer, start);
         } else if (strncmp(text, "import", 6) == 0) {
-            return new_token(TOKEN_IMPORT, lexer);
+            return new_token_keyword(TOKEN_IMPORT, lexer, start);
         } else if (strncmp(text, "export", 6) == 0) {
-            return new_token(TOKEN_EXPORT, lexer);
+            return new_token_keyword(TOKEN_EXPORT, lexer, start);
         } else if (strncmp(text, "return", 6) == 0) {
-            return new_token(TOKEN_RETURN, lexer);
+            return new_token_keyword(TOKEN_RETURN, lexer, start);
         }
         break;
 
     case 5:
         if (strncmp(text, "match", 5) == 0) {
-            return new_token(TOKEN_MATCH, lexer);
+            return new_token_keyword(TOKEN_MATCH, lexer, start);
         } else if (strncmp(text, "false", 5) == 0) {
-            return new_token(TOKEN_FALSE, lexer);
+            return new_token_keyword(TOKEN_FALSE, lexer, start);
         }
         break;
 
     case 4:
         if (strncmp(text, "type", 4) == 0) {
-            return new_token(TOKEN_TYPE, lexer);
+            return new_token_keyword(TOKEN_TYPE, lexer, start);
         } else if (strncmp(text, "true", 4) == 0) {
-            return new_token(TOKEN_TRUE, lexer);
+            return new_token_keyword(TOKEN_TRUE, lexer, start);
         } else if (strncmp(text, "this", 4) == 0) {
-            return new_token(TOKEN_THIS, lexer);
+            return new_token_keyword(TOKEN_THIS, lexer, start);
         }
         break;
 
     case 3:
         if (strncmp(text, "and", 3) == 0) {
-            return new_token(TOKEN_AND, lexer);
+            return new_token_keyword(TOKEN_AND, lexer, start);
         } else if (strncmp(text, "try", 3) == 0) {
-            return new_token(TOKEN_TRY, lexer);
+            return new_token_keyword(TOKEN_TRY, lexer, start);
         } else if (strncmp(text, "not", 3) == 0) {
-            return new_token(TOKEN_NOT, lexer);
+            return new_token_keyword(TOKEN_NOT, lexer, start);
         }
         break;
 
     case 2:
         if (strncmp(text, "or", 2) == 0) {
-            return new_token(TOKEN_OR, lexer);
+            return new_token_keyword(TOKEN_OR, lexer, start);
         }
         break;
     }

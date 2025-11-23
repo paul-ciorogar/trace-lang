@@ -1,0 +1,13 @@
+Content-Length: 201
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"file:///test","capabilities":{"textDocument":{"synchronization":{"didOpen":true,"didChange":true,"didClose":true}}}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 679
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///test/test.suru","languageId":"suru","version":1,"text":"greet: (name) {\n\tprint(\"Hello, \")\n\tprint(name)\n\tprint(\"!\\n\")\n}\n\ncheckDay: (day) {\n\treturn match day {\n\t\t\"Monday\": true\n\t\t\"Tuesday\": true\n\t\t\"Friday\": false\n\t\t_: false\n\t}\n}\n\nmain: () {\n\tusername: \"Alice\"\n\tgreet(username)\n\tisMonday: checkDay(\"Monday\")\n\tisFriday: checkDay(\"Friday\")\n\tmatch isMonday {\n\t\ttrue: print(\"It's a weekday\\n\")\n\t\tfalse: print(\"Not Monday\\n\")\n\t}\n\tmatch isFriday {\n\t\ttrue: print(\"TGIF!\\n\")\n\t\tfalse: print(\"Not Friday\\n\")\n\t}\n}"}}}Content-Length: 127
+
+{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///test/test.suru"}}}Content-Length: 44
+
+{"jsonrpc":"2.0","id":3,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

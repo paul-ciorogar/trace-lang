@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 // Configuration
@@ -17,7 +20,7 @@
 #define INTEGRATION_TEST_DIR "integration_tests"
 
 #define EXPECTED_FILE "expected.txt"
-#define COMMAND_FILE "command.txt"
+#define SCRIPT_FILE "test.sh"
 
 #define DEBUG_FLAGS "-Wall -Wextra -std=c99 -O2 -DNDEBUG"
 #define PRODUCTION_FLAGS "-Wall -Wextra -std=c99 -g -O0"
@@ -289,25 +292,24 @@ int clean_project(BuildConfig *config) {
     return 0;
 }
 
-// Auto-discover C files in src directory
-void discover_source_files(BuildConfig *config) {
-    DIR *dir = opendir("src");
+// Discover C files in a given directory
+void discover_files_in_directory(BuildConfig *config, const char *dir_path) {
+    DIR *dir = opendir(dir_path);
     struct dirent *entry;
 
     if (dir == NULL) {
-        printf("Error: Cannot open src directory\n");
-        printf("Make sure you have a 'src' folder with your C source files.\n");
+        printf("Warning: Cannot open directory %s (skipping)\n", dir_path);
         return;
     }
 
-    printf("Auto-discovering C source files in src/...\n");
+    printf("Auto-discovering C source files in %s/...\n", dir_path);
 
     while ((entry = readdir(dir)) != NULL) {
         char *ext = strrchr(entry->d_name, '.');
         if (ext && strcmp(ext, ".c") == 0) {
-            // Build full path: src/filename.c
+            // Build full path: dir_path/filename.c
             char full_path[MAX_PATH];
-            snprintf(full_path, MAX_PATH, "src/%s", entry->d_name);
+            snprintf(full_path, MAX_PATH, "%s/%s", dir_path, entry->d_name);
 
             add_source_file(config, full_path);
             printf("  Found: %s\n", full_path);
@@ -315,6 +317,12 @@ void discover_source_files(BuildConfig *config) {
     }
 
     closedir(dir);
+}
+
+// Auto-discover C files in src and src/lsp directories
+void discover_source_files(BuildConfig *config) {
+    discover_files_in_directory(config, "src");
+    discover_files_in_directory(config, "src/lsp");
 }
 
 // Initialize default configuration
@@ -460,39 +468,28 @@ void test_list_append(TestList *list, TestCase test) {
     list->count++;
 }
 
-// Read command from command.txt file
-char *read_command_file(const char *test_folder) {
+// Read script path from test.sh file
+char *read_script_file(const char *test_folder) {
     char path[MAX_PATH];
-    snprintf(path, MAX_PATH, "%s/%s", test_folder, COMMAND_FILE);
+    snprintf(path, MAX_PATH, "%s/%s", test_folder, SCRIPT_FILE);
 
+    // Check if script exists
     FILE *f = fopen(path, "r");
     if (!f) {
         return NULL;
     }
+    fclose(f);
 
-    // Read the first line (command)
-    char buffer[MAX_CMD];
-    if (!fgets(buffer, MAX_CMD, f)) {
-        fclose(f);
+    // Return the path to the script file
+    char *script_path = malloc(MAX_PATH);
+    if (!script_path) {
         return NULL;
     }
 
-    fclose(f);
-
-    // Remove trailing newline if present
-    size_t len = strlen(buffer);
-    if (len > 0 && buffer[len - 1] == '\n') {
-        buffer[len - 1] = '\0';
-    }
-
-    // Allocate and return the command string
-    char *command = malloc(strlen(buffer) + 1);
-    if (command) {
-        strcpy(command, buffer);
-    }
-
-    return command;
+    snprintf(script_path, MAX_PATH, "%s", path);
+    return script_path;
 }
+
 
 TestList *discover_tests(const char *integration_tests_dir) {
     TestList *list = test_list_create();
@@ -528,14 +525,14 @@ TestList *discover_tests(const char *integration_tests_dir) {
         sb_copy_to_buffer(s, test.test_folder, s->length);
         printf("%s\n", test.test_folder);
 
-        test.command = read_command_file(test.test_folder);
+        test.command = read_script_file(test.test_folder);
 
         if (test.command != NULL) {
             test_list_append(list, test);
-            printf("Discovered test: %s (command: %s)\n", test.test_folder,
-                   test.command);
+            printf("Discovered test: %s (script: %s)\n",
+                   test.test_folder, test.command);
         } else {
-            printf("Skipping %s: no command.txt found\n", test.test_folder);
+            printf("Skipping %s: no test.sh found\n", test.test_folder);
         }
     }
 
@@ -547,15 +544,13 @@ TestList *discover_tests(const char *integration_tests_dir) {
 char *build_compile_command(const TestCase *test) {
     StringBuilder *s = sb_create(512);
 
-    // Build command from test.command
-    sb_append(s, BUILD_DIRECTORY);
-    sb_append(s, "/");
-    sb_append(s, OUTPUT_NAME);
-    sb_append(s, " ");
-    sb_append(s, test->command);
-    sb_append(s, " > ");
+    // Execute the test script directly
+    // The script is responsible for running the compiler and redirecting output
+    sb_append(s, "cd ");
     sb_append(s, test->test_folder);
-    sb_append(s, "/output.txt 2>&1");
+    sb_append(s, " && sh ");
+    sb_append(s, SCRIPT_FILE);
+    sb_append(s, " > output.txt 2>&1");
 
     char *result = malloc(s->length + 1);
     sb_copy_to_buffer(s, result, s->length);
@@ -612,25 +607,77 @@ int compare_test_output(const TestCase *test) {
 
 int run_single_test(const TestCase *test) {
     char *compile_cmd = build_compile_command(test);
+
     printf("  Executing: %s\n", compile_cmd);
 
-    int ret = system(compile_cmd);
-
+    system(compile_cmd);
     free(compile_cmd);
 
     // Don't fail on non-zero exit code - some tests expect errors
     // Instead, just compare the output
-    (void)ret;  // Unused variable
-
     return compare_test_output(test);
+}
+
+// Get test category for ordering
+// Returns: 0 for parse tests, 1 for run tests, 2 for lsp tests, 3 for others
+int get_test_category(const char *test_name) {
+    if (strncmp(test_name, "parse_", 6) == 0) {
+        return 0;
+    } else if (strncmp(test_name, "run_", 4) == 0) {
+        return 1;
+    } else if (strncmp(test_name, "lsp_", 4) == 0) {
+        return 2;
+    }
+    return 3;
+}
+
+// Comparison function for sorting tests
+int compare_tests(const void *a, const void *b) {
+    const TestCase *test_a = (const TestCase *)a;
+    const TestCase *test_b = (const TestCase *)b;
+
+    // Extract test names from paths
+    const char *name_a = strrchr(test_a->test_folder, '/');
+    name_a = name_a ? name_a + 1 : test_a->test_folder;
+
+    const char *name_b = strrchr(test_b->test_folder, '/');
+    name_b = name_b ? name_b + 1 : test_b->test_folder;
+
+    // First, compare by category
+    int cat_a = get_test_category(name_a);
+    int cat_b = get_test_category(name_b);
+
+    if (cat_a != cat_b) {
+        return cat_a - cat_b;
+    }
+
+    // Within same category, sort alphabetically
+    return strcmp(name_a, name_b);
 }
 
 int run_all_tests(TestList *tests) {
     printf("\n=== Running Integration Tests ===\n\n");
 
+    // Convert linked list to array for sorting
+    TestCase *test_array = malloc(sizeof(TestCase) * tests->count);
+    if (!test_array) {
+        fprintf(stderr, "Failed to allocate memory for test array\n");
+        return 1;
+    }
+
     TestNode *current = tests->head;
+    size_t index = 0;
     while (current) {
-        const TestCase *test = &current->test;
+        test_array[index++] = current->test;
+        current = current->next;
+    }
+
+    // Sort tests by category (parse, run, lsp, others) then alphabetically
+    qsort(test_array, tests->count, sizeof(TestCase), compare_tests);
+
+    // Run sorted tests
+    for (size_t i = 0; i < tests->count; i++) {
+        const TestCase *test = &test_array[i];
 
         // Extract test name from path
         const char *test_name = strrchr(test->test_folder, '/');
@@ -641,13 +688,13 @@ int run_all_tests(TestList *tests) {
         int success = run_single_test(test);
 
         if (!success) {
-            return 0;
+            free(test_array);
+            return 1;  // Return 1 (failure) on test failure
         }
-
-        current = current->next;
     }
 
-    return 1;
+    free(test_array);
+    return 0;  // Return 0 (success) when all tests pass
 }
 
 int run_integration_tests() {

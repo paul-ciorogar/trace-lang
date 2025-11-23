@@ -1,0 +1,3 @@
+Content-Length: 351
+
+{"jsonrpc":"2.0","result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","function","variable","parameter","number","string","comment","operator","type"],"tokenModifiers":["declaration","readonly"]},"full":true}},"serverInfo":{"name":"suru-lsp","version":"0.4.0"}},"id":1}LSP: No Content-Length header found
