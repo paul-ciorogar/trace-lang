@@ -80,33 +80,56 @@
   - Complete function names
   - Complete variable names in scope
   - Complete keywords (match, return, true, false)
-  - Context-aware suggestions (e.g., only show functions in call position)
-- **Hover Information**:
-  - Show function signatures on hover
-  - Display variable types (when type system is ready)
-  - Show documentation comments (when available)
-- **Signature Help**:
-  - Parameter hints for function calls
-  - Highlight current parameter
 - **Milestone**: Interactive development with autocomplete and inline information
 
-## Phase 3: Type System & Core Features (v0.7.0 - v0.10.0)
+## Phase 3: LLVM Code Generation (v0.7.0)
+**Goal**: Replace interpreter with LLVM-based native code generation
+
+### v0.7.0 - LLVM Compiler Backend
+- **Docker Setup**: Dockerfile with LLVM 18+ and build dependencies
+- **LLVM Infrastructure**: Initialize LLVM Context, Module, IR Builder
+- **Basic Code Generation**:
+  - Variables (alloca/load/store)
+  - String and boolean literals
+  - Expression compilation (boolean operators)
+- **Control Flow**: Match expressions and statements with LLVM branches
+- **Function Support**:
+  - Function declarations and calls
+  - Parameters and return statements
+  - Nested functions
+- **Runtime & Linking**:
+  - Print function (printf wrapper)
+  - Binary generation and linking
+- **Testing**: Port all integration tests to LLVM backend
+- **Milestone**: Full feature parity with current interpreter (v0.1.0-v0.3.0), native executable generation
+
+---
+
+## Phase 4: Type System & Core Features (v0.8.0 - v0.11.0)
 **Goal**: Implement Suru's unique type system and structural typing
 
-### v0.7.0 - Structural Type System
+### v0.8.0 - Structural Type System
 - **Type Definitions**: 
   - Simple types (flags like `type Success`)
   - Type aliases (`type UserId: Number`)
   - Alternative types (`type Status: Success, Error, Loading`)
   - Record types with fields and methods
-- **Structural Typing**: Type compatibility by shape, not name
+- **Structural Typing**: Type compatibility by shape, not name (hindley Miller)
 - **Type Checking**: Structural equivalence checking
 - **Better Error Messages**: Type mismatch explanations
 - **Method Calls**: Dot notation for methods
 - **Built-in Methods**: Basic string and number methods
+- **LSP updates**: Context-aware suggestions 
+- **LSP Hover Information**:
+  - Show function signatures on hover
+  - Display variable types 
+  - Show documentation comments (when available)
+- **LSP Signature Help**:
+  - Parameter hints for function calls
+  - Highlight current parameter
 - **Milestone**: Run programs using structural typing with multiple record types
 
-### v0.8.0 - Advanced Types & Composition
+### v0.9.0 - Advanced Types & Composition
 - **Type Composition**: Using `+` operator
   - Struct composition
   - Type extension
@@ -118,7 +141,7 @@
 - **Union Types**: Multi-variant types
 - **Milestone**: Run programs with generic collections and type composition working
 
-### v0.9.0 - Collections & Iteration
+### v0.10.0 - Collections & Iteration
 - **Collection Types**: `List<T>`, `Set<T>`, `Map<K,V>`
 - **Unified Syntax**: `[]` for all collections, type-driven interpretation
 - **Collection Methods**: 
@@ -128,7 +151,7 @@
 - **Continuation Types**: `Continue`, `Break<T>`, `Produce<T>`
 - **Milestone**: Run programs with complex data processing with collections
 
-### v0.10.0 - Privacy & Encapsulation
+### v0.11.0 - Privacy & Encapsulation
 - **Private Members**: `_` prefix for private fields and methods
 - **Public Interface**: Type declarations define public API
 - **Constructor Functions**: Type-named constructors
@@ -136,17 +159,17 @@
 - **`this` Reference**: Self-reference in methods
 - **Milestone**: Properly encapsulated types with clean public/private separation
 
-## Phase 4: Advanced Language Features (v0.11.0 - v0.13.0)
+## Phase 5: Advanced Language Features (v0.12.0 - v0.14.0)
 **Goal**: Currying, pipelines, and error handling
 
-### v0.11.0 - Currying & Partial Application
+### v0.12.0 - Currying & Partial Application
 - **Placeholder Currying**: Using `_` for partial application
 - **Explicit Partial**: `partial` keyword for many-argument functions
 - **Method Currying**: Currying on type methods
 - **Function Composition**: Curried functions in pipelines
 - **Milestone**: Complex functional programming patterns working
 
-### v0.12.0 - Pipeline Operator & Error Handling
+### v0.13.0 - Pipeline Operator & Error Handling
 - **Pipeline Operator**: `|` for chaining operations
 - **Result Types**: `Result<T, E>`, `Option<T>`, `Response<T, E>`, `Either<L, R>`
 - **Try Operator**: `try` keyword for error short-circuiting
@@ -154,7 +177,7 @@
 - **Pipeline + Try**: Combining operators for clean error handling
 - **Milestone**: Complex data pipelines with proper error propagation
 
-### v0.13.0 - Modules & Organization
+### v0.14.0 - Modules & Organization
 - **Module System**: 
   - Module declarations
   - Import statements (aliased, selective, wildcard)
@@ -164,10 +187,10 @@
 - **Main Function**: Entry point in main module
 - **Milestone**: Multi-file projects with proper module structure
 
-## Phase 5: Polish & Advanced Features (v0.14.0 - v0.16.0)
+## Phase 6: Polish & Advanced Features (v0.15.0 - v0.17.0)
 **Goal**: String interpolation, overloading, and documentation
 
-### v0.14.0 - String Interpolation
+### v0.15.0 - String Interpolation
 - **Basic Interpolation**: Single backtick with `{expr}`
 - **Multi-line Strings**: Backtick followed by newline
 - **Nested Interpolation**: Multiple backtick levels
@@ -177,14 +200,14 @@
 - **Escape Sequences**: `\n`, `\t`, `\xNN`, `\uNNNN`, `\UNNNNNNNN`
 - **Milestone**: Complex string templating and formatting
 
-### v0.15.0 - Function & Method Overloading
+### v0.16.0 - Function & Method Overloading
 - **Function Overloading**: Same name, different parameter types
 - **Return Type Overloading**: Same signature, different return types
 - **Method Overloading**: Overloaded methods in types
 - **Overload Resolution**: Choose correct overload at compile time
 - **Milestone**: Type-safe overloading across the language
 
-### v0.16.0 - Documentation System
+### v0.17.0 - Documentation System
 - **Doc Comments**: Markdown between `====` delimiters
 - **Doc Annotations**: 
   - `@param`, `@return`, `@example`
@@ -193,10 +216,10 @@
 - **Doc Generation**: Extract documentation to readable format
 - **Milestone**: Syntax is final
 
-## Phase 6: Advanced LSP Features (v0.17.0)
+## Phase 7: Advanced LSP Features (v0.18.0)
 **Goal**: Add mocking and simulation using LSP commands
 
-### v0.17.0 - LSP Commands & Interactive Development
+### v0.18.0 - LSP Commands & Interactive Development
 - **Create LSP specific syntax**:
   - crete usecases
   - navigate or select usecases
@@ -205,19 +228,6 @@
   - inspect values
   - navigate through the callstack
 - **Run usecases**: run code with mocked values
-
-## Phase 7: Code Generation (v0.18.0)
-**Goal**: Native compilation target
-
-### v0.18.0 - x86-64 Linux Code Generation
-- **Assembly Generation**: Emit x86-64 assembly code
-- **Calling Conventions**: System V AMD64 ABI
-- **Register Allocation**: Basic register allocation strategy
-- **System Calls**: Linux syscalls for I/O
-- **Linking**: Generate object files and link with system linker
-- **Binary Output**: Produce standalone native executables
-- **Performance Baseline**: Establish benchmarks vs interpreter
-- **Milestone**: Native executables running on Linux x86-64
 
 ## Phase 8: Standard Library & Tooling (v0.19.0 - v0.21.0)
 **Goal**: Implement and document a minimal viable standard library
